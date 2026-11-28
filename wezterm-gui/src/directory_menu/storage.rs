@@ -1,4 +1,4 @@
-//! ScnTerm 常用目录存储：按 SSH 连接隔离，校验文件并原子替换，不依赖界面或设备。
+//! ScnTerm 常用目录存储：隔离本地目录与各 SSH 连接，校验文件并原子替换，不依赖界面或设备。
 
 use anyhow::{bail, ensure, Context};
 use serde::{Deserialize, Serialize};
@@ -27,19 +27,43 @@ impl Default for Bookmarks {
     }
 }
 
+// SSH 标识是四个字段的 JSON 数组，与本地标识不会冲突。
+pub const LOCAL_KEY: &str = if cfg!(windows) {
+    "local:windows"
+} else {
+    "local:unix"
+};
+
 pub fn validate_path(path: &str) -> anyhow::Result<()> {
-    ensure!(path.starts_with('/'), "目录必须是远端的绝对路径");
+    validate_entry("ssh", path)
+}
+
+pub fn validate_entry(key: &str, path: &str) -> anyhow::Result<()> {
+    // 即使在 Linux 打开含 Windows 收藏的文件，也应按写入平台校验。
+    let absolute = if key == "local:windows" {
+        let bytes = path.as_bytes();
+        let drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\');
+        let mut unc = path
+            .strip_prefix(r"\\")
+            .or_else(|| path.strip_prefix("//"))
+            .unwrap_or("")
+            .split(['/', '\\']);
+        drive
+            || (unc.next().is_some_and(|s| !s.is_empty())
+                && unc.next().is_some_and(|s| !s.is_empty()))
+    } else {
+        path.starts_with('/')
+    };
+    ensure!(absolute, "目录必须是绝对路径");
     ensure!(path.len() <= 4096, "目录路径超过 4096 字节");
     ensure!(
         !path.chars().any(char::is_control),
         "目录路径不能包含控制字符"
     );
     Ok(())
-}
-
-pub fn cd_command(path: &str) -> anyhow::Result<String> {
-    validate_path(path)?;
-    Ok(format!("cd -- '{}'\r", path.replace('\'', "'\\''")))
 }
 
 // 连接名称、主机、端口和用户共同组成键，名称相同但目标改变时不会混用。
@@ -87,7 +111,7 @@ impl Store {
                 "目录列表条目超出限制"
             );
             for path in paths {
-                validate_path(path)?;
+                validate_entry(key, path)?;
             }
         }
         Ok(result)
@@ -102,7 +126,7 @@ impl Store {
     }
 
     pub fn update(&self, path: &str, add: bool) -> anyhow::Result<Vec<String>> {
-        validate_path(path)?;
+        validate_entry(&self.connection, path)?;
         ensure!(self.connection.len() <= 4096, "SSH 连接标识过长");
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent).context("无法创建目录列表保存位置")?;
@@ -126,9 +150,7 @@ impl Store {
             name.push(".lock");
             lock_path = name.into();
         }
-        let lock = options
-            .open(lock_path)
-            .context("无法锁定目录列表")?;
+        let lock = options.open(lock_path).context("无法锁定目录列表")?;
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match lock.try_lock() {
@@ -147,10 +169,7 @@ impl Store {
         let mut data = self.read()?;
         let entries = data.connections.entry(self.connection.clone()).or_default();
         if add && !entries.iter().any(|entry| entry == path) {
-            ensure!(
-                entries.len() < MAX_PATHS,
-                "每个 SSH 连接最多保存 128 个目录"
-            );
+            ensure!(entries.len() < MAX_PATHS, "每个列表最多保存 128 个目录");
             entries.push(path.to_owned());
         } else if !add {
             entries.retain(|entry| entry != path);
@@ -228,7 +247,7 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         }
         for bad in ["relative", "", "/a\nb", "/a\u{1b}", "/a\0b"] {
-            assert!(cd_command(bad).is_err());
+            assert!(validate_path(bad).is_err());
         }
         assert!(validate_path(&format!("/{}", "a".repeat(4096))).is_err());
         std::fs::remove_file(&path).unwrap();
@@ -263,11 +282,26 @@ mod tests {
     }
 
     #[test]
-    fn directory_menu_quotes_shell_metacharacters() {
-        let path = "/tmp/a'b $(echo unwanted); 中文";
-        assert_eq!(
-            cd_command(path).unwrap(),
-            "cd -- '/tmp/a'\\''b $(echo unwanted); 中文'\r"
+    fn local_and_ssh_directories_can_share_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("directories.json");
+        let windows = Store::new(file.clone(), "local:windows".into());
+        let unix = Store::new(file.clone(), "local:unix".into());
+        let ssh = Store::new(
+            file,
+            connection_key("local", "server", "22", "user").unwrap(),
         );
+        let unc = r"\\server\share\my dir";
+        let drive = r"C:\Users\test";
+        windows.update(drive, true).unwrap();
+        windows.update(unc, true).unwrap();
+        unix.update("/tmp/local", true).unwrap();
+        ssh.update("/tmp/ssh", true).unwrap();
+        assert!(ssh.update(unc, true).is_err());
+        assert!(windows.update("D:relative", true).is_err());
+        assert_eq!(ssh.list().unwrap(), ["/tmp/ssh"]);
+        assert_eq!(unix.list().unwrap(), ["/tmp/local"]);
+        assert_eq!(windows.update(unc, false).unwrap(), [drive]);
     }
+
 }

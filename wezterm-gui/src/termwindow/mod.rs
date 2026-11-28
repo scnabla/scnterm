@@ -2325,7 +2325,7 @@ impl TermWindow {
         promise::spawn::spawn(future).detach();
     }
 
-    // scnterm: 目录菜单复用覆盖层的后台线程和退出清理，原始 SSH 窗格继续接收输出。
+    // scnterm: 目录菜单复用覆盖层的后台线程和退出清理，原始本地或 SSH 窗格继续接收输出。
     // 路径查询、菜单和文件操作集中在 directory_menu，不阻塞 GUI 线程。
     fn show_directory_menu(&mut self) {
         let mux = Mux::get();

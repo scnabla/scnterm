@@ -620,7 +620,7 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
         // scnterm: 目录菜单动作接入现有命令面板，具体行为见 directory_menu。
         ShowDirectoryMenu => CommandDef {
             brief: "常用目录".into(),
-            doc: "管理当前 SSH 连接的常用目录".into(),
+            doc: "管理当前本地终端或 SSH 连接的常用目录".into(),
             keys: vec![],
             args: &[ArgType::ActivePane],
             menubar: &[],

@@ -1,5 +1,7 @@
-//! ScnTerm 扩展：SSH 常用目录菜单，在覆盖层线程中读取路径、保存列表及处理按键。
+//! ScnTerm 扩展：本地与 SSH 常用目录菜单，在覆盖层线程中读取路径、保存列表及处理按键。
 
+mod local;
+mod ssh;
 mod storage;
 
 use anyhow::{ensure, Context};
@@ -8,15 +10,12 @@ use mux::pane::Pane;
 use mux::ssh::RemoteSshDomain;
 use mux::termwiztermtab::TermWizTerminal;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use storage::{cd_command, connection_key, validate_path, Store};
+use storage::{connection_key, Store};
 use termwiz::cell::{AttributeChange, Intensity};
 use termwiz::color::ColorAttribute;
 use termwiz::input::{InputEvent, KeyCode, KeyEvent, Modifiers};
 use termwiz::surface::{Change, CursorVisibility, Position};
 use termwiz::terminal::Terminal;
-
-const REPLY_VAR: &str = "SCNTERM_DIRECTORY_REPLY";
 
 fn readable(text: &str) -> String {
     text.chars()
@@ -118,58 +117,12 @@ fn wait_close(term: &mut TermWizTerminal, message: &str) -> anyhow::Result<()> {
 }
 
 fn check_pane(pane: &dyn Pane) -> anyhow::Result<()> {
-    ensure!(!pane.is_dead(), "SSH 连接已关闭");
+    ensure!(!pane.is_dead(), "终端会话已关闭");
     ensure!(
         !pane.is_alt_screen_active(),
         "请先退出当前全屏程序，回到命令提示符"
     );
     Ok(())
-}
-
-fn query_command(token: &str) -> String {
-    // 使用同一个远端 Shell 的 PWD，不能用另一个 SSH 会话的工作目录代替。
-    // printf 的固定格式与双引号保留路径中的空格和符号；base64 避免控制序列截断。
-    format!(
-        " printf '\\033]1337;SetUserVar={REPLY_VAR}=%s\\007' \"$(printf '%s:%s' '{token}' \"$PWD\" | base64 | tr -d '\\r\\n')\"\r"
-    )
-}
-
-fn matching_reply(value: &str, token: &str) -> anyhow::Result<Option<String>> {
-    match value.strip_prefix(&format!("{token}:")) {
-        Some(path) => {
-            validate_path(path)?;
-            Ok(Some(path.to_owned()))
-        }
-        None => Ok(None),
-    }
-}
-
-fn current_directory(
-    term: &mut TermWizTerminal,
-    pane: &dyn Pane,
-) -> anyhow::Result<Option<String>> {
-    check_pane(pane)?;
-    let token = format!("{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..));
-    pane.writer()
-        .write_all(query_command(&token).as_bytes())
-        .context("无法向 SSH 会话发送路径查询")?;
-    let deadline = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < deadline {
-        check_pane(pane)?;
-        if let Some(value) = pane.copy_user_vars().get(REPLY_VAR) {
-            if let Some(path) = matching_reply(value, &token)? {
-                return Ok(Some(path));
-            }
-        }
-        if let Some(InputEvent::Key(KeyEvent {
-            key: KeyCode::Escape,
-            ..
-        })) = term.poll_input(Some(Duration::from_millis(50)))?
-        {
-            return Ok(None);
-        }
-    }
-    anyhow::bail!("未能读取当前目录，请回到空白命令提示符后重试")
 }
 
 pub fn run(
@@ -180,11 +133,23 @@ pub fn run(
 ) -> anyhow::Result<()> {
     term.set_raw_mode()?;
     term.render(&[Change::Title("常用目录".into())])?;
-    let setup = (|| -> anyhow::Result<(String, Store)> {
-        let domain = domain.context("请在内置 SSH 连接中打开目录菜单")?;
+    let setup = (|| -> anyhow::Result<(String, Store, bool)> {
+        let domain = domain
+            .as_ref()
+            .context("请在本地终端或内置 SSH 连接中打开目录菜单")?;
+        if domain.downcast_ref::<mux::domain::LocalDomain>().is_some()
+            && domain.domain_name() == "local"
+            && pane.serial_log().is_none()
+        {
+            return Ok((
+                "常用目录 · 本地".into(),
+                Store::new(bookmarks_file, storage::LOCAL_KEY.into()),
+                true,
+            ));
+        }
         let ssh = domain
             .downcast_ref::<RemoteSshDomain>()
-            .context("请在内置 SSH 连接中打开目录菜单")?;
+            .context("请在本地终端或内置 SSH 连接中打开目录菜单")?;
         let options = ssh.ssh_config().context("无法读取当前 SSH 连接配置")?;
         let host = options.get("hostname").context("SSH 连接缺少主机名")?;
         let user = options.get("user").context("SSH 连接缺少用户名")?;
@@ -194,9 +159,10 @@ pub fn run(
         Ok((
             format!("常用目录 · {}", readable(domain.domain_name())),
             store,
+            false,
         ))
     })();
-    let (title, store) = match setup {
+    let (title, store, is_local) = match setup {
         Ok(result) => result,
         Err(err) => return wait_close(&mut term, &format!("{err:#}")),
     };
@@ -205,7 +171,18 @@ pub fn run(
         Err(err) => return wait_close(&mut term, &format!("{err:#}")),
     };
     let mut selected = if paths.is_empty() { 0 } else { 1 };
-    let mut notice = "请在空白命令提示符下使用；删除记录不会删除服务器目录".to_owned();
+    let request = |term: &mut TermWizTerminal, target: Option<&str>| {
+        if is_local {
+            local::request(&*pane, target).map(Some)
+        } else {
+            let ssh = domain
+                .as_ref()
+                .and_then(|domain| domain.downcast_ref::<RemoteSshDomain>())
+                .context("SSH 连接已关闭")?;
+            ssh::request(&*pane, ssh, term, target)
+        }
+    };
+    let mut notice = String::new();
     loop {
         render(&mut term, &title, &paths, selected, &notice)?;
         let event = match term.poll_input(None)? {
@@ -255,9 +232,13 @@ pub fn run(
                     &title,
                     &paths,
                     selected,
-                    "正在读取当前目录，Esc 关闭",
+                    if is_local {
+                        "正在读取当前目录"
+                    } else {
+                        "正在读取当前目录，Esc 关闭"
+                    },
                 )?;
-                match current_directory(&mut term, &*pane) {
+                match request(&mut term, None) {
                     Ok(None) => return Ok(()),
                     Ok(Some(path)) => match store.update(&path, true) {
                         Ok(updated) => {
@@ -279,35 +260,11 @@ pub fn run(
             InputEvent::Key(KeyEvent {
                 key: KeyCode::Enter,
                 ..
-            }) => {
-                let result = check_pane(&*pane).and_then(|_| {
-                    pane.writer()
-                        .write_all(cd_command(&paths[selected - 1])?.as_bytes())
-                        .context("无法向 SSH 会话发送切换目录命令")
-                });
-                match result {
-                    Ok(()) => return Ok(()),
-                    Err(err) => notice = format!("{err:#}"),
-                }
-            }
+            }) => match request(&mut term, Some(&paths[selected - 1])) {
+                Ok(_) => return Ok(()),
+                Err(err) => notice = format!("{err:#}"),
+            },
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn directory_menu_rejects_stale_or_invalid_replies() {
-        assert_eq!(matching_reply("old:/stale", "new").unwrap(), None);
-        assert_eq!(
-            matching_reply("new:/中文 a'b", "new").unwrap(),
-            Some("/中文 a'b".into())
-        );
-        assert!(matching_reply("new:/bad\npath", "new").is_err());
-        assert!(query_command("0123").contains("\"$PWD\""));
-        assert_eq!(readable("server\x1b\nname"), "server  name");
     }
 }

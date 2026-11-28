@@ -37,12 +37,16 @@ pub mod activity;
 pub mod client;
 pub mod connui;
 pub mod domain;
+// scnterm: 本地 Shell 的目录菜单接入独立模块，其他域继续使用原启动方式。
+pub mod local_directory;
 pub mod localpane;
 pub mod pane;
 pub mod renderable;
 // scnterm: 独立串口日志模块，复用接收数据，不改变终端解析和发送流程。
 pub mod serial_log;
 pub mod ssh;
+// scnterm: SSH 目录菜单在独立模块处理 Shell 启动与路径传递。
+pub mod ssh_directory;
 pub mod ssh_agent;
 pub mod tab;
 pub mod termwiztermtab;

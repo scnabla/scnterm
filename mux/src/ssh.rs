@@ -244,6 +244,11 @@ impl RemoteSshDomain {
         ssh_domain_to_ssh_config(&self.dom)
     }
 
+    // scnterm: 目录菜单只复用已认证连接开独立通道，锁不跨网络等待。
+    pub fn directory_session(&self) -> Option<Session> {
+        self.session.lock().ok()?.clone()
+    }
+
     fn build_command(
         &self,
         pane_id: PaneId,
@@ -307,7 +312,12 @@ impl RemoteSshDomain {
                   case \"$SHELL\" in */zsh|*/bash|*/ksh ) exec -a \"-$(basename $SHELL)\" $SHELL ;; esac ; \
                   exec $SHELL";
 
-                format!("$SHELL -c {}", shell_words::quote(login_shell))
+                // scnterm: ssh_directory 在受支持的登录 Shell 中注册编辑器按键，
+                // 其他 Shell 仍使用上游登录流程。
+                let login_shell = crate::ssh_directory::posix_login(login_shell);
+                format!("$SHELL -c {}", shell_words::quote(&login_shell))
+            } else if let Some(interactive) = crate::ssh_directory::interactive_command(cmd) {
+                interactive
             } else {
                 cmd.as_unix_command_line()?
             };
@@ -318,7 +328,11 @@ impl RemoteSshDomain {
         let command_line = match (cmd.is_default_prog(), self.dom.assume_shell, command_dir) {
             (_, Shell::Posix, dir) => Some(build_env_command(dir, &cmd, &env)?),
             (true, _, _) => None,
-            (false, _, _) => Some(cmd.as_unix_command_line()?),
+            // scnterm: 仅包装明确的交互式 Bash/Zsh，脚本和其他程序仍按原参数启动。
+            (false, _, _) => Some(match crate::ssh_directory::interactive_command(&cmd) {
+                Some(interactive) => interactive,
+                None => cmd.as_unix_command_line()?,
+            }),
         };
 
         Ok((command_line, env))
@@ -649,11 +663,14 @@ fn connect_ssh_session(
             SessionEvent::Authenticated => {
                 // Our session has been authenticated: we can now
                 // set up the real pty for the pane
-                match smol::block_on(session.request_pty(
+                // scnterm: 首次认证后由 ssh_directory 核对默认 Shell，再沿用原 PTY。
+                let pty_size = crate::terminal_size_to_pty_size(*size.lock().unwrap())?;
+                match smol::block_on(crate::ssh_directory::request_pty(
+                    &session,
                     &config::configuration().term,
-                    crate::terminal_size_to_pty_size(*size.lock().unwrap())?,
+                    pty_size,
                     command_line.as_ref().map(|s| s.as_str()),
-                    Some(env),
+                    env,
                 )) {
                     Err(err) => {
                         shim.output_line(&format!("Failed to spawn command: {:#}", err))?;
@@ -716,16 +733,17 @@ impl Domain for RemoteSshDomain {
         let mut session: Option<Session> = self.session.lock().unwrap().as_ref().cloned();
 
         let StartNewSessionResult { pty, child, writer } = if let Some(session) = session.take() {
-            match session
-                .request_pty(
-                    &config::configuration().term,
-                    crate::terminal_size_to_pty_size(size)
-                        .context("compute pty size from terminal size")?,
-                    command_line.as_ref().map(|s| s.as_str()),
-                    Some(env.clone()),
-                )
-                .await
-                .context("request ssh pty")
+            // scnterm: 复用连接的窗格采用与首次认证相同的目录菜单初始化。
+            match crate::ssh_directory::request_pty(
+                &session,
+                &config::configuration().term,
+                crate::terminal_size_to_pty_size(size)
+                    .context("compute pty size from terminal size")?,
+                command_line.as_ref().map(|s| s.as_str()),
+                env.clone(),
+            )
+            .await
+            .context("request ssh pty")
             {
                 Ok((concrete_pty, concrete_child)) => {
                     let pty = Box::new(concrete_pty);

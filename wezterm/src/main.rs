@@ -137,6 +137,13 @@ enum SubCommand {
     #[command(name = "replay", about = "Replay an asciicast terminal session")]
     Replay(asciicast::PlayCommand),
 
+    // scnterm: 从当前安装的程序导出 local_directory 的固定脚本，供本地 Bash/Zsh 加载。
+    #[command(
+        name = "directory-shell-integration",
+        about = "输出本地常用目录的 Bash/Zsh 按键脚本"
+    )]
+    DirectoryShellIntegration,
+
     /// Generate shell completion information
     #[command(name = "shell-completion")]
     ShellCompletion {
@@ -757,6 +764,14 @@ fn run() -> anyhow::Result<()> {
         SubCommand::Cli(cli) => cli::run_cli(&opts, cli),
         SubCommand::Record(cmd) => cmd.run(init_config(&opts)?),
         SubCommand::Replay(cmd) => cmd.run(),
+        // scnterm: 只输出内置 Shell 脚本，不启动 GUI 或读取用户配置。
+        SubCommand::DirectoryShellIntegration => {
+            use std::io::Write;
+            std::io::stdout()
+                .lock()
+                .write_all(mux::local_directory::POSIX_HOOK.as_bytes())?;
+            Ok(())
+        }
         SubCommand::ShellCompletion { shell } => {
             use clap::CommandFactory;
             let mut cmd = Opt::command();

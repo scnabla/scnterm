@@ -521,6 +521,11 @@ impl LocalDomain {
             cmd.env("SSH_AUTH_SOCK", agent.path());
         }
         self.fixup_command(&mut cmd).await?;
+        // scnterm: 仅给原生本地域的交互式 Shell 加载 local_directory 编辑器按键。
+        // 串口已提前返回，SSH、WSL 和 Exec 域不参与本地目录操作。
+        if self.name == "local" && wsl.is_none() && self.resolve_exec_domain().is_none() {
+            crate::local_directory::prepare(&mut cmd, pane_id);
+        }
         Ok(cmd)
     }
 }
