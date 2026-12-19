@@ -101,13 +101,13 @@ jobs:
             f.write("    if: github.repository == 'scnabla/scnterm' && github.ref == 'refs/heads/personal'\n")
             f.write(f'    name: {target.name}\n')
             f.write('    needs: validate\n')
-            f.write(f'    runs-on: {upstream.yv(job.runs_on)}\n')
+            f.write(f'    runs-on: {upstream.yaml_scalar(job.runs_on)}\n')
             f.write('    timeout-minutes: 120\n')
             if job.container:
-                f.write(f'    container: {upstream.yv(job.container)}\n')
+                f.write(f'    container: {upstream.yaml_scalar(job.container)}\n')
             f.write('    env:\n')
             for key, value in job.env.items():
-                f.write(f'      {key}: {upstream.yv(value)}\n')
+                f.write(f'      {key}: {upstream.yaml_scalar(value)}\n')
             job.render(f, 3)
             f.write('\n')
         for platform in ENABLED_PLATFORMS:

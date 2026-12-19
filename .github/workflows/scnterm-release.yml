@@ -38,36 +38,47 @@ jobs:
       - name: "set APT to non-interactive"
         shell: bash
         run: "echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections"
+
       - name: "Update APT"
         shell: bash
         run: "apt update"
+
       - name: "Install git"
         shell: bash
         run: "apt-get install -y git"
+
       - name: "Install curl"
         shell: bash
         run: "apt-get install -y curl"
+
       - name: "Update APT"
         shell: bash
         run: "apt update"
+
       - name: "Ensure /run/sshd exists"
         shell: bash
         run: "mkdir -p /run/sshd"
+
       - name: "Install openssh-server"
         shell: bash
         run: "apt-get install -y openssh-server"
+
       - name: "Workaround git permissions issue"
         shell: bash
         run: 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+
       - name: "checkout repo"
         uses: actions/checkout@v5
         with:
           submodules: "recursive"
           persist-credentials: false
+
       - name: "Install Rust"
         uses: dtolnay/rust-toolchain@stable
+
       - name: "Compile with sccache"
         uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: "Cache Rust Dependencies"
         uses: actions/cache@v4
         id: cache-cargo-vendor
@@ -76,33 +87,42 @@ jobs:
             vendor
             .cargo/config
           key: "scnterm-ubuntu22.04-${{ hashFiles('**/Cargo.lock') }}"
+
       - name: "Vendor dependencies"
         if: steps.cache-cargo-vendor.outputs.cache-hit != 'true'
         shell: bash
         run: "cargo vendor --locked --versioned-dirs >> .cargo/config"
+
       - name: "Install System Deps"
         shell: bash
         run: "env CI=yes PATH=$PATH ./get-deps"
+
       - name: "Build wezterm (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm --release"
+
       - name: "Build wezterm-gui (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm-gui --release"
+
       - name: "Build wezterm-mux-server (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm-mux-server --release"
+
       - name: "Build strip-ansi-escapes (Release mode)"
         shell: bash
         run: "cargo build --locked -p strip-ansi-escapes --release"
+
       - name: "Install cargo-nextest from Cargo"
         uses: baptiste0928/cargo-install@v3
         with:
           crate: "cargo-nextest"
           cache-key: "ubuntu22.04"
+
       - name: "Test"
         shell: bash
         run: "cargo nextest run --locked --all --no-fail-fast"
+
       - name: "Test wezterm-escape-parser (no_std)"
         shell: bash
         run: "cargo nextest run --locked -p wezterm-escape-parser"
@@ -124,36 +144,47 @@ jobs:
       - name: "set APT to non-interactive"
         shell: bash
         run: "echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections"
+
       - name: "Update APT"
         shell: bash
         run: "apt update"
+
       - name: "Install git"
         shell: bash
         run: "apt-get install -y git"
+
       - name: "Install curl"
         shell: bash
         run: "apt-get install -y curl"
+
       - name: "Update APT"
         shell: bash
         run: "apt update"
+
       - name: "Ensure /run/sshd exists"
         shell: bash
         run: "mkdir -p /run/sshd"
+
       - name: "Install openssh-server"
         shell: bash
         run: "apt-get install -y openssh-server"
+
       - name: "Workaround git permissions issue"
         shell: bash
         run: 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+
       - name: "checkout repo"
         uses: actions/checkout@v5
         with:
           submodules: "recursive"
           persist-credentials: false
+
       - name: "Install Rust"
         uses: dtolnay/rust-toolchain@stable
+
       - name: "Compile with sccache"
         uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: "Cache Rust Dependencies"
         uses: actions/cache@v4
         id: cache-cargo-vendor
@@ -162,33 +193,42 @@ jobs:
             vendor
             .cargo/config
           key: "scnterm-ubuntu24.04-${{ hashFiles('**/Cargo.lock') }}"
+
       - name: "Vendor dependencies"
         if: steps.cache-cargo-vendor.outputs.cache-hit != 'true'
         shell: bash
         run: "cargo vendor --locked --versioned-dirs >> .cargo/config"
+
       - name: "Install System Deps"
         shell: bash
         run: "env CI=yes PATH=$PATH ./get-deps"
+
       - name: "Build wezterm (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm --release"
+
       - name: "Build wezterm-gui (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm-gui --release"
+
       - name: "Build wezterm-mux-server (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm-mux-server --release"
+
       - name: "Build strip-ansi-escapes (Release mode)"
         shell: bash
         run: "cargo build --locked -p strip-ansi-escapes --release"
+
       - name: "Install cargo-nextest from Cargo"
         uses: baptiste0928/cargo-install@v3
         with:
           crate: "cargo-nextest"
           cache-key: "ubuntu24.04"
+
       - name: "Test"
         shell: bash
         run: "cargo nextest run --locked --all --no-fail-fast"
+
       - name: "Test wezterm-escape-parser (no_std)"
         shell: bash
         run: "cargo nextest run --locked -p wezterm-escape-parser"
@@ -214,36 +254,47 @@ jobs:
       - name: "set APT to non-interactive"
         shell: bash
         run: "echo 'debconf debconf/frontend select Noninteractive' | debconf-set-selections"
+
       - name: "Update APT"
         shell: bash
         run: "apt update"
+
       - name: "Install git"
         shell: bash
         run: "apt-get install -y git"
+
       - name: "Install curl"
         shell: bash
         run: "apt-get install -y curl"
+
       - name: "Update APT"
         shell: bash
         run: "apt update"
+
       - name: "Ensure /run/sshd exists"
         shell: bash
         run: "mkdir -p /run/sshd"
+
       - name: "Install openssh-server"
         shell: bash
         run: "apt-get install -y openssh-server"
+
       - name: "Workaround git permissions issue"
         shell: bash
         run: 'git config --global --add safe.directory "$GITHUB_WORKSPACE"'
+
       - name: "checkout repo"
         uses: actions/checkout@v5
         with:
           submodules: "recursive"
           persist-credentials: false
+
       - name: "Install Rust"
         uses: dtolnay/rust-toolchain@stable
+
       - name: "Compile with sccache"
         uses: mozilla-actions/sccache-action@v0.0.9
+
       - name: "Cache Rust Dependencies"
         uses: actions/cache@v4
         id: cache-cargo-vendor
@@ -252,54 +303,70 @@ jobs:
             vendor
             .cargo/config
           key: "scnterm-ubuntu26.04-${{ hashFiles('**/Cargo.lock') }}"
+
       - name: "Vendor dependencies"
         if: steps.cache-cargo-vendor.outputs.cache-hit != 'true'
         shell: bash
         run: "cargo vendor --locked --versioned-dirs >> .cargo/config"
+
       - name: "Install System Deps"
         shell: bash
         run: "env CI=yes PATH=$PATH ./get-deps"
+
       - name: "Build wezterm (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm --release"
+
       - name: "Build wezterm-gui (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm-gui --release"
+
       - name: "Build wezterm-mux-server (Release mode)"
         shell: bash
         run: "cargo build --locked -p wezterm-mux-server --release"
+
       - name: "Build strip-ansi-escapes (Release mode)"
         shell: bash
         run: "cargo build --locked -p strip-ansi-escapes --release"
+
       - name: "Install cargo-nextest from Cargo"
         uses: baptiste0928/cargo-install@v3
         with:
           crate: "cargo-nextest"
           cache-key: "ubuntu26.04"
+
       - name: "Test"
         shell: bash
         run: "cargo nextest run --locked --all --no-fail-fast"
+
       - name: "Test wezterm-escape-parser (no_std)"
         shell: bash
         run: "cargo nextest run --locked -p wezterm-escape-parser"
+
       - name: "Package"
         shell: bash
         run: "bash ci/deploy.sh"
+
       - name: "Install libfuse2"
         shell: bash
         run: "apt-get install -y libfuse2"
+
       - name: "Install file"
         shell: bash
         run: "apt-get install -y file"
+
       - name: "Source Tarball"
         shell: bash
         run: "bash ci/source-archive.sh"
+
       - name: "Build AppImage"
         shell: bash
         run: "bash ci/appimage.sh"
+
       - name: "整理下载文件"
         shell: bash
         run: "python3 ci/prepare-release-assets.py ubuntu26.04"
+
       - name: "Upload artifact"
         uses: actions/upload-artifact@v7
         with:
@@ -328,12 +395,23 @@ jobs:
         with:
           submodules: "recursive"
           persist-credentials: false
+
       - name: "Install Rust"
         uses: dtolnay/rust-toolchain@1.99.1
         with:
           target: "x86_64-pc-windows-msvc"
+
+      # sccache is pinned to v0.16.0 on Windows. sccache 0.17 and later expand
+      # cargo's rustc argfile and then spawn rustc with the full command line,
+      # which is over the Windows limit when building `mux` and fails with
+      # "The filename or extension is too long" (os error 206).
+      # Remove the pin once a fixed sccache is released:
+      # https://github.com/mozilla/sccache/issues/2787
       - name: "Compile with sccache"
         uses: mozilla-actions/sccache-action@v0.0.9
+        with:
+          version: "v0.16.0"
+
       - name: "Cache Rust Dependencies"
         uses: actions/cache@v4
         id: cache-cargo-vendor
@@ -342,46 +420,56 @@ jobs:
             vendor
             .cargo/config
           key: "scnterm-windows-${{ hashFiles('**/Cargo.lock') }}"
+
       - name: "Vendor dependencies"
         if: steps.cache-cargo-vendor.outputs.cache-hit != 'true'
         shell: bash
         run: "cargo vendor --locked --versioned-dirs >> .cargo/config"
+
       - name: "Build wezterm (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build --locked -p wezterm --release
+
       - name: "Build wezterm-gui (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build --locked -p wezterm-gui --release
+
       - name: "Build wezterm-mux-server (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build --locked -p wezterm-mux-server --release
+
       - name: "Build strip-ansi-escapes (Release mode)"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo build --locked -p strip-ansi-escapes --release
+
       - name: "Install cargo-nextest from Cargo"
         uses: baptiste0928/cargo-install@v3
         with:
           crate: "cargo-nextest"
           cache-key: "windows"
+
       - name: "Test"
         shell: cmd
         run: |
           PATH C:\Strawberry\perl\bin;%PATH%
           cargo nextest run --locked --all --no-fail-fast
+
       - name: "Package"
         shell: bash
         run: "bash ci/deploy.sh"
+
       - name: "整理下载文件"
         shell: bash
         run: "python ci/prepare-release-assets.py windows"
+
       - name: "Upload artifact"
         uses: actions/upload-artifact@v7
         with:
