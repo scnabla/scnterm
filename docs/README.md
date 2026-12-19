@@ -26,6 +26,8 @@ Linux 构建环境、命令及验证记录见 [开发环境](development-environ
 
 Lua 配置的独立 Windows 编辑器见 [scnterm-config](https://github.com/scnabla/personal-config/tree/main/tools/scnterm-config)。该工具在 `personal-config/tools/scnterm-config/` 中单独维护代码、构建和发布，支持串口、SSH 服务器和快捷键编辑，主配置及其他文件只读。
 
+2026-12-20 合入 WezTerm 主线至 `e832d45d2`，共 55 个提交。个人分支保留 ScnTerm 发布流程，生成器使用上游的 `yaml_scalar` 接口及 Windows 编译缓存工具 `sccache 0.16.0`。macOS 权限说明保留 ScnTerm 名称并补充系统音频录制用途。Linux 合并提交 `541972b96` 的配置、mux、GUI 和终端核心共 133 项测试通过。独立桌面验证覆盖本地及 SSH 目录菜单、分屏关闭确认、串口高亮重载和 2,000 行模拟串口日志。
+
 2026-11-17 的上游更新和配置程序开发记录见 [推进计划](update-and-config-plan.md) 与 [2026-11-17 上游同步](upstream-update-20261117.md)。
 
 ## 第一阶段 搭建开发环境
@@ -129,7 +131,7 @@ git config --local user.email 46028051+scnabla@users.noreply.github.com
 
 1. 提供通用默认配置，将个人配置作为独立示例或外部引用。
 2. 保留上游许可证与版权声明，说明项目基于 WezTerm，以及个人版本增加的功能。
-3. 每次发布记录个人版本号、上游提交、构建平台与使用方法，提供对应平台产物。
+3. [自动构建与发布](continuous-release.md) 按北京时间创建发布页，记录源码提交和已通过测试的平台。仅仓库所有者手动指定时使用版本号。
 4. 对通用修复评估向上游贡献，已被上游接收后移除重复维护的改动。
 5. 仓库更名后更新本地远程地址、文档链接和发布配置，同时单独检查应用名称及安装路径是否需要调整。
 

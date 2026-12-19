@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""复用上游构建步骤，生成 scnterm 的单 Release 发布工作流。"""
+"""复用上游构建步骤，生成 ScnTerm 按构建时间发布的工作流。"""
 
 from copy import deepcopy
 import importlib.util
@@ -77,6 +77,11 @@ on:
   push:
     branches: [personal]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "指定版本号（可选，仅仓库所有者可填写，留空按北京时间发布）"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -120,6 +125,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: scnterm-release-publish
       cancel-in-progress: false
@@ -135,6 +141,7 @@ jobs:
             f.write('''      - name: 校验产物并更新该平台的 Release 附件
         env:
           GH_TOKEN: ${{ github.token }}
+          SCNTERM_VERSION: ${{ inputs.version }}
 ''')
             f.write(f'          EXPECTED_PLATFORMS: {platform}\n')
             f.write('          RELEASE_PLATFORMS: ' + ','.join(ENABLED_PLATFORMS) + '\n')

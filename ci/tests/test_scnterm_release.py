@@ -30,7 +30,9 @@ class PublishTests(unittest.TestCase):
         self.upload_count = 0
         self.fail_upload = False
         self.corrupt_upload = False
-        self.tag_commit = 'b' * 40
+        self.tag_commit = None
+        self.latest = None
+        self.tag = '20261220-010203'
         self.metadata = None
         self.checksums = ''
         self.env = patch.dict(os.environ, {
@@ -38,6 +40,9 @@ class PublishTests(unittest.TestCase):
             'GITHUB_SHA': COMMIT,
             'GITHUB_REF': 'refs/heads/personal',
             'GITHUB_RUN_ID': '123',
+            'SCNTERM_VERSION': '',
+            'GITHUB_EVENT_NAME': 'push',
+            'GITHUB_ACTOR': 'scnabla',
             'EXPECTED_PLATFORMS': 'windows',
             'RELEASE_PLATFORMS': 'windows',
         })
@@ -55,33 +60,31 @@ class PublishTests(unittest.TestCase):
         method = args[args.index('--method') + 1] if '--method' in args else 'GET'
         if method != 'GET':
             self.mutations.append((method, endpoint, payload))
-        if endpoint.endswith('/git/ref/heads/personal'):
-            return {'object': {'sha': self.current}}
-        if endpoint.endswith('/releases/tags/latest'):
-            return self.release
+        if endpoint.endswith('/actions/runs/123'):
+            return {'head_sha': self.current, 'created_at': '2026-12-19T17:02:03Z'}
+        if endpoint.endswith('/releases/latest'):
+            return self.latest
+        if endpoint.endswith('/releases?per_page=100'):
+            return [self.release] if self.release else []
+        if endpoint.endswith('/releases/tags/' + self.tag):
+            return self.release if self.release and not self.release['draft'] else None
+        if endpoint.endswith('/git/ref/tags/' + self.tag):
+            return {'object': {'sha': self.tag_commit}} if self.tag_commit else None
         if endpoint.endswith('/releases') and method == 'POST':
             self.release = {'id': 42, 'assets': [], **payload}
             return self.release
         if endpoint.endswith('/releases/42'):
             if method == 'PATCH':
                 self.release.update(payload)
+                if not self.release['draft']:
+                    self.tag_commit = self.release['target_commitish']
             return self.release
-        if '/releases/assets/' in endpoint and method == 'DELETE':
-            asset_id = int(endpoint.rsplit('/', 1)[-1])
-            self.release['assets'] = [a for a in self.release['assets'] if a['id'] != asset_id]
-            return None
         if '/releases/assets/' in endpoint and method == 'GET':
-            self.assertIn('Accept: application/octet-stream', args)
             return self.metadata
-        if endpoint.endswith('/git/ref/tags/latest'):
-            return {'object': {'sha': self.tag_commit}}
-        if endpoint.endswith('/git/refs/tags/latest') and method == 'PATCH':
-            self.tag_commit = payload['sha']
-            return {'object': {'sha': self.tag_commit}}
         raise AssertionError(args)
 
     def upload(self, args, **kwargs):
-        self.assertEqual(args[:4], ['gh', 'release', 'upload', 'latest'])
+        self.assertEqual(args[:4], ['gh', 'release', 'upload', self.tag])
         self.upload_count += 1
         if self.fail_upload:
             raise subprocess.CalledProcessError(1, args)
@@ -113,68 +116,55 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(self.mutations[0][2]['draft'])
         self.assertIn(COMMIT, self.release['body'])
 
-    def test_existing_release_reused_and_old_platform_asset_removed(self):
-        self.release = {'id': 42, 'draft': False, 'assets': [
-            {'id': 9, 'name': 'scnterm-macos-universal.zip', 'size': 1, 'state': 'uploaded'},
-        ]}
+    def test_default_title_uses_beijing_time_and_never_updates_old_release(self):
+        self.latest = {'tag_name': 'latest', 'id': 7, 'body': '旧发布'}
         publisher.publish(self.root)
-        self.assertEqual(self.release['id'], 42)
-        self.assertFalse(any(method == 'POST' for method, _, _ in self.mutations))
-        self.assertNotIn('scnterm-macos-universal.zip', [a['name'] for a in self.release['assets']])
+        self.assertEqual(self.release['name'], 'ScnTerm 2026-12-20 01:02:03 北京时间')
+        self.assertEqual(self.release['tag_name'], self.tag)
+        self.assertEqual(self.release['make_latest'], 'true')
+        self.assertEqual(self.latest['body'], '旧发布')
 
-    def seed_platform(self, platform, legacy=False):
-        digest = hashlib.sha256(b'previous package').hexdigest()
-        hashes = {name: digest for name in publisher.EXPECTED_FILES[platform]}
-        self.release = {'id': 42, 'draft': False, 'assets': [
-            {'id': i + 1, 'name': name, 'size': 16, 'state': 'uploaded', 'digest': 'sha256:' + digest}
-            for i, name in enumerate(hashes)
-        ] + [{'id': 50, 'name': 'build-info.json', 'size': 1, 'state': 'uploaded'}]}
-        self.metadata = {'commit': 'b' * 40, 'run_url': 'https://example.test/previous',
-                         'platforms': [platform], 'sha256': hashes}
-        if not legacy:
-            self.metadata['platform_builds'] = {
-                platform: {'commit': 'b' * 40, 'run_url': 'https://example.test/previous'}
-            }
+    def test_only_manual_owner_dispatch_can_specify_version(self):
+        with patch.dict(os.environ, {'SCNTERM_VERSION': 'v1.2.3'}):
+            with self.assertRaises(ValueError):
+                publisher.publish(self.root)
+            with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_ACTOR': 'other'}):
+                with self.assertRaises(ValueError):
+                    publisher.publish(self.root)
+            self.assertEqual(self.mutations, [])
+            self.tag = 'v1.2.3'
+            with patch.dict(os.environ, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
+                publisher.publish(self.root)
+            self.assertEqual(self.release['name'], 'ScnTerm v1.2.3')
 
-    def test_windows_update_preserves_ubuntu_files_versions_and_checksums(self):
-        self.seed_platform('ubuntu26.04')
-        original = self.release['assets'][:-1].copy()
-        with patch.dict(os.environ, {'RELEASE_PLATFORMS': 'windows,ubuntu26.04'}):
-            self.assertTrue(publisher.publish(self.root))
-        for asset in original:
-            self.assertIn(asset, self.release['assets'])
-            self.assertIn(asset['name'], self.checksums)
-        self.assertEqual(self.metadata['platform_builds']['ubuntu26.04']['commit'], 'b' * 40)
-        self.assertEqual(self.metadata['platform_builds']['windows']['commit'], COMMIT)
-        self.assertIn('b' * 40, self.release['body'])
-        self.assertEqual(self.metadata['platforms'], ['ubuntu26.04', 'windows'])
+    def test_late_platform_does_not_move_latest_backwards(self):
+        self.latest = {'body': '<!-- scnterm-run:124 -->'}
+        publisher.publish(self.root)
+        self.assertEqual(self.release['make_latest'], 'false')
 
-    def test_ubuntu_update_preserves_windows_and_migrates_legacy_metadata(self):
-        self.seed_platform('windows', legacy=True)
-        (self.root / 'ubuntu26.04').mkdir()
-        for name in publisher.EXPECTED_FILES['ubuntu26.04']:
-            (self.root / 'ubuntu26.04' / name).write_bytes(b'new ubuntu package')
-        with patch.dict(os.environ, {'EXPECTED_PLATFORMS': 'ubuntu26.04',
-                                     'RELEASE_PLATFORMS': 'windows,ubuntu26.04'}):
-            self.assertTrue(publisher.publish(self.root))
-        self.assertEqual(self.metadata['platform_builds']['windows']['commit'], 'b' * 40)
-        self.assertEqual(self.metadata['platform_builds']['ubuntu26.04']['commit'], COMMIT)
-        for name in publisher.EXPECTED_FILES['windows']:
-            self.assertIn(name, self.checksums)
+    def test_conflicting_release_or_tag_is_protected(self):
+        self.tag_commit = 'b' * 40
+        with self.assertRaises(ValueError):
+            publisher.publish(self.root)
+        self.tag_commit = COMMIT
+        self.release = {'id': 7, 'draft': False, 'body': '<!-- scnterm-run:122 -->'}
+        with self.assertRaises(ValueError):
+            publisher.publish(self.root)
+        self.assertEqual(self.mutations, [])
+
+    def test_retry_uses_original_draft(self):
+        self.fail_upload = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            publisher.publish(self.root)
+        self.fail_upload = False
+        publisher.publish(self.root)
+        self.assertEqual(sum(method == 'POST' for method, _, _ in self.mutations), 1)
+        self.assertFalse(self.release['draft'])
 
     def test_first_platform_can_publish_before_the_other_exists(self):
         with patch.dict(os.environ, {'RELEASE_PLATFORMS': 'windows,ubuntu26.04'}):
             self.assertTrue(publisher.publish(self.root))
         self.assertEqual(self.metadata['platforms'], ['windows'])
-
-    def test_invalid_retained_metadata_stops_before_upload(self):
-        self.seed_platform('ubuntu26.04')
-        self.metadata['sha256'] = {}
-        with patch.dict(os.environ, {'RELEASE_PLATFORMS': 'windows,ubuntu26.04'}):
-            with self.assertRaisesRegex(ValueError, '校验值缺失'):
-                publisher.publish(self.root)
-        self.assertEqual(self.upload_count, 0)
-        self.assertEqual(self.mutations, [])
 
     def test_sequential_platform_publications_merge_the_release(self):
         with patch.dict(os.environ, {'RELEASE_PLATFORMS': 'windows,ubuntu26.04'}):
@@ -189,19 +179,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(set(self.metadata['platform_builds']), {'windows', 'ubuntu26.04'})
         self.assertEqual({a['name'] for a in self.release['assets']}, expected | {'build-info.json', 'SHA256SUMS'})
 
-    def test_failed_update_does_not_remove_other_platform(self):
-        self.seed_platform('ubuntu26.04')
-        original = self.release['assets'].copy()
-        self.fail_upload = True
-        with patch.dict(os.environ, {'RELEASE_PLATFORMS': 'windows,ubuntu26.04'}):
-            with self.assertRaises(subprocess.CalledProcessError):
+    def test_invalid_retained_checksum_stops_upload(self):
+        publisher.publish(self.root)
+        self.metadata['sha256'] = {}
+        (self.root / 'ubuntu26.04').mkdir()
+        for name in publisher.EXPECTED_FILES['ubuntu26.04']:
+            (self.root / 'ubuntu26.04' / name).write_bytes(b'package')
+        with patch.dict(os.environ, {'EXPECTED_PLATFORMS': 'ubuntu26.04',
+                                     'RELEASE_PLATFORMS': 'windows,ubuntu26.04'}):
+            with self.assertRaisesRegex(ValueError, '校验值不匹配'):
                 publisher.publish(self.root)
-        self.assertEqual(self.release['assets'], original)
-        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.upload_count, 1)
 
-    def test_stale_commit_does_not_mutate_release(self):
+    def test_inconsistent_commit_does_not_mutate_release(self):
         self.current = 'c' * 40
-        self.assertFalse(publisher.publish(self.root))
+        with self.assertRaises(ValueError):
+            publisher.publish(self.root)
         self.assertEqual(self.mutations, [])
         self.assertEqual(self.upload_count, 0)
 
@@ -215,14 +208,14 @@ class PublishTests(unittest.TestCase):
         self.fail_upload = True
         with self.assertRaises(subprocess.CalledProcessError):
             publisher.publish(self.root)
-        self.assertEqual(self.tag_commit, 'b' * 40)
+        self.assertIsNone(self.tag_commit)
         self.assertTrue(self.release['draft'])
 
     def test_wrong_remote_digest_does_not_advance_tag(self):
         self.corrupt_upload = True
         with self.assertRaisesRegex(RuntimeError, '校验失败'):
             publisher.publish(self.root)
-        self.assertEqual(self.tag_commit, 'b' * 40)
+        self.assertIsNone(self.tag_commit)
         self.assertTrue(self.release['draft'])
 
     def test_non_personal_branch_cannot_publish(self):

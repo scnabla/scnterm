@@ -5,6 +5,11 @@ on:
   push:
     branches: [personal]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "指定版本号（可选，仅仓库所有者可填写，留空按北京时间发布）"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -486,6 +491,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: scnterm-release-publish
       cancel-in-progress: false
@@ -500,6 +506,7 @@ jobs:
       - name: 校验产物并更新该平台的 Release 附件
         env:
           GH_TOKEN: ${{ github.token }}
+          SCNTERM_VERSION: ${{ inputs.version }}
           EXPECTED_PLATFORMS: ubuntu26.04
           RELEASE_PLATFORMS: ubuntu26.04,windows
         run: python3 ci/publish-scnterm-release.py release-artifacts
@@ -511,6 +518,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: scnterm-release-publish
       cancel-in-progress: false
@@ -525,6 +533,7 @@ jobs:
       - name: 校验产物并更新该平台的 Release 附件
         env:
           GH_TOKEN: ${{ github.token }}
+          SCNTERM_VERSION: ${{ inputs.version }}
           EXPECTED_PLATFORMS: windows
           RELEASE_PLATFORMS: ubuntu26.04,windows
         run: python3 ci/publish-scnterm-release.py release-artifacts

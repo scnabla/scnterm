@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""校验构建产物并更新当前仓库的固定 Release。"""
+"""按工作流创建时间发布 ScnTerm，各平台独立上传并校验产物。"""
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -10,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 
-TAG = 'latest'
 from scnterm_release_assets import EXPECTED_FILES
 
 
@@ -50,40 +50,47 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def retained_platforms(release, endpoint, active, updating):
-    """保留本次未更新的平台及其原始版本、校验值，兼容旧构建信息。"""
+def release_identity(created_at):
+    # 工作流重跑沿用最初的创建时间，两个平台跨日完成也使用同一标签。
+    created = datetime.fromisoformat(created_at.replace('Z', '+00:00'))
+    local = created.astimezone(timezone(timedelta(hours=8)))
+    version = os.environ.get('SCNTERM_VERSION', '').strip()
+    if not version:
+        return local.strftime('%Y%m%d-%H%M%S'), local.strftime('ScnTerm %Y-%m-%d %H:%M:%S 北京时间')
+    if (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or os.environ.get('GITHUB_ACTOR') != os.environ['GITHUB_REPOSITORY'].split('/')[0]):
+        raise ValueError('仅仓库所有者手动发布时可指定版本号')
+    if not re.fullmatch(r'v?[0-9]+(?:[.][0-9]+){1,3}(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?', version):
+        raise ValueError('版本号格式无效')
+    return version, f'ScnTerm {version}'
+
+
+def retained_platforms(release, active, updating, endpoint, commit, run_url):
+    """从本次运行已经上传的附件恢复校验值，允许重试中断的清单上传。"""
     assets = {asset['name']: asset for asset in release['assets']}
     info = {}
-    if 'build-info.json' in assets:
+    if 'build-info.json' in assets and assets['build-info.json']['state'] == 'uploaded':
         info = gh('api', '-H', 'Accept: application/octet-stream',
                   f'{endpoint}/releases/assets/{assets["build-info.json"]["id"]}')
-    builds, hashes = {}, {}
+        if info.get('commit') != commit or info.get('run_url') != run_url:
+            raise ValueError('附件中的构建记录与本次发布不一致')
+    platforms, hashes = [], {}
     for platform in active:
         if platform in updating:
             continue
         required = set(EXPECTED_FILES[platform])
-        present = required & assets.keys()
-        if not present:
+        if not required <= assets.keys():
             continue
-        if present != required:
-            raise ValueError(f'{platform} 原有产物不完整，保留现有 Release 并停止发布')
-        build = info.get('platform_builds', {}).get(platform)
-        if build is None and platform in info.get('platforms', []):
-            build = {'commit': info.get('commit'), 'run_url': info.get('run_url')}
-        if not build or not re.fullmatch(r'[0-9a-f]{40}', build.get('commit') or '') or not build.get('run_url'):
-            raise ValueError(f'{platform} 原有版本信息缺失，无法准确保留')
-        builds[platform] = build
         for name in required:
             asset = assets[name]
-            digest = info.get('sha256', {}).get(name)
-            if not re.fullmatch(r'[0-9a-f]{64}', digest or ''):
-                raise ValueError(f'{name} 原有校验值缺失')
-            if asset['state'] != 'uploaded' or asset['size'] <= 0:
-                raise ValueError(f'{name} 原有产物不可用')
-            if asset.get('digest') and asset['digest'] != 'sha256:' + digest:
+            digest = asset.get('digest') or ''
+            if asset['state'] != 'uploaded' or asset['size'] <= 0 or not re.fullmatch('sha256:[0-9a-f]{64}', digest):
+                raise ValueError(f'{name} 原有产物不可用或校验值缺失')
+            hashes[name] = digest.removeprefix('sha256:')
+            if platform in info.get('platforms', []) and info.get('sha256', {}).get(name) != hashes[name]:
                 raise ValueError(f'{name} 原有校验值不匹配')
-            hashes[name] = digest
-    return builds, hashes
+        platforms.append(platform)
+    return platforms, hashes
 
 
 def publish(root):
@@ -103,25 +110,34 @@ def publish(root):
         raise ValueError('本次发布包含已停用的平台')
     files = collect_assets(root, platforms)
     endpoint = f'repos/{repo}'
-    current = gh('api', f'{endpoint}/git/ref/heads/personal')['object']['sha']
-    if current != commit:
-        print('personal 已有更新提交，跳过本次旧提交的发布。')
-        return False
-
-    # 每个平台在自身构建与测试通过后独立发布；首次创建保持草稿直到上传完成。
-    release = gh('api', f'{endpoint}/releases/tags/{TAG}', missing_ok=True)
-    if release is not None and release.get('immutable'):
-        raise RuntimeError('Release 为不可修改状态，无法更新')
+    run_id = os.environ['GITHUB_RUN_ID']
+    run = gh('api', f'{endpoint}/actions/runs/{run_id}')
+    if run['head_sha'] != commit:
+        raise ValueError('构建记录和源码提交不一致')
+    tag, title = release_identity(run['created_at'])
+    run_url = f'https://github.com/{repo}/actions/runs/{run_id}'
+    marker = f'<!-- scnterm-run:{run_id} -->'
+    release = gh('api', f'{endpoint}/releases/tags/{tag}', missing_ok=True)
     if release is None:
+        # 按标签查询可能找不到上次上传中断留下的草稿。
+        recent = gh('api', f'{endpoint}/releases?per_page=100')
+        release = next((item for item in recent if item['tag_name'] == tag), None)
+    ref = gh('api', f'{endpoint}/git/ref/tags/{tag}', missing_ok=True)
+    if ref and ref['object']['sha'] != commit:
+        raise ValueError('该标签已指向其他提交')
+    if release is None:
+        if ref:
+            raise ValueError('该标签已被占用')
         release = gh('api', '--method', 'POST', f'{endpoint}/releases', payload={
-            'tag_name': TAG, 'target_commitish': commit,
-            'name': 'scnterm', 'draft': True, 'prerelease': False,
+            'tag_name': tag, 'target_commitish': commit, 'body': marker,
+            'name': title, 'draft': True, 'prerelease': False,
         })
+    elif (marker not in (release.get('body') or '') or release['target_commitish'] != commit
+          or release.get('immutable')):
+        raise ValueError('发布页已被其他构建使用或已锁定')
     release_id = release['id']
-    run_url = f'https://github.com/{repo}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'
-    builds, hashes = retained_platforms(release, endpoint, active, platforms)
-    for platform in platforms:
-        builds[platform] = {'commit': commit, 'run_url': run_url}
+    retained, hashes = retained_platforms(release, active, platforms, endpoint, commit, run_url)
+    builds = {name: {'commit': commit, 'run_url': run_url} for name in retained + platforms}
     hashes.update({name: sha256(path) for name, path in files.items()})
     with tempfile.TemporaryDirectory(prefix='scnterm-release-') as temp:
         temp = Path(temp)
@@ -138,7 +154,7 @@ def publish(root):
         checksum_hashes = {**hashes, info.name: sha256(info)}
         sums.write_text(''.join(f'{digest}  {name}\n' for name, digest in sorted(checksum_hashes.items())))
         files[sums.name] = sums
-        subprocess.run(['gh', 'release', 'upload', TAG, '--repo', repo, '--clobber',
+        subprocess.run(['gh', 'release', 'upload', tag, '--repo', repo, '--clobber',
                         *[str(path) for _, path in sorted(files.items())]], check=True)
         remote = gh('api', f'{endpoint}/releases/{release_id}')
         assets = {asset['name']: asset for asset in remote['assets']}
@@ -154,42 +170,20 @@ def publish(root):
                 raise RuntimeError(f'远程产物缺失或不完整：{name}')
             if asset.get('digest') and asset['digest'] != 'sha256:' + digest:
                 raise RuntimeError(f'远程产物校验失败：{name}')
-        disabled_files = {
-            name for platform, names in EXPECTED_FILES.items() if platform not in active for name in names
-        }
-        active_files = {name for platform in active for name in EXPECTED_FILES[platform]}
-        for name, asset in assets.items():
-            if name in disabled_files - active_files:
-                gh('api', '--method', 'DELETE', f'{endpoint}/releases/assets/{asset["id"]}')
-
-    # Release 的 target_commitish 不会移动已存在的标签，因此单独更新 latest 引用。
-    ref = gh('api', f'{endpoint}/git/ref/tags/{TAG}', missing_ok=True)
-    if ref is None:
-        gh('api', '--method', 'POST', f'{endpoint}/git/refs', payload={
-            'ref': f'refs/tags/{TAG}', 'sha': commit,
-        })
-    else:
-        gh('api', '--method', 'PATCH', f'{endpoint}/git/refs/tags/{TAG}', payload={
-            'sha': commit, 'force': True,
-        })
-    versions = ''.join(
-        f'| {platform} | [{build["commit"][:9]}](https://github.com/{repo}/commit/{build["commit"]}) '
-        f'| [构建与测试记录]({build["run_url"]}) |\n'
-        for platform, build in sorted(builds.items())
-    )
+    # 较早构建的另一个平台可能稍后才完成，避免把最新下载入口切回旧页面。
+    latest = gh('api', f'{endpoint}/releases/latest', missing_ok=True)
+    previous = re.search(r'<!-- scnterm-run:([0-9]+) -->', (latest or {}).get('body') or '')
+    make_latest = not previous or int(run_id) >= int(previous.group(1))
     body = (
-        '基于 WezTerm 的 scnterm 自动构建版本。\n\n'
-        '各平台在自身构建和测试成功后独立更新；失败的平台保留上一版。\n\n'
-        '| 平台 | 源码提交 | 验证记录 |\n| --- | --- | --- |\n' + versions + '\n'
-        '文件校验值见 `SHA256SUMS`，各平台构建信息见 `build-info.json` 的 `platform_builds`。\n'
-        '`latest` 标签及顶层 `commit` 表示最近一次发布更新的提交，不代表所有平台使用相同提交。\n\n'
-        '可执行文件和配置接口沿用 WezTerm 命名。此页面持续更新为最新通过构建和测试的版本。\n'
+        '已通过构建和测试的平台：' + '、'.join(sorted(builds)) + '。\n\n'
+        f'[源码提交](https://github.com/{repo}/commit/{commit}) · [构建与测试记录]({run_url})\n\n'
+        '文件校验值见 `SHA256SUMS`，构建信息见 `build-info.json`。\n\n' + marker
     )
     gh('api', '--method', 'PATCH', f'{endpoint}/releases/{release_id}', payload={
-        'tag_name': TAG, 'target_commitish': commit, 'name': 'scnterm',
-        'body': body, 'draft': False, 'prerelease': False, 'make_latest': 'true',
+        'name': title, 'body': body, 'draft': False, 'prerelease': False,
+        'make_latest': 'true' if make_latest else 'false',
     })
-    print(f'已更新 https://github.com/{repo}/releases/tag/{TAG}，提交 {commit}')
+    print(f'已更新 https://github.com/{repo}/releases/tag/{tag}，提交 {commit}')
     return True
 
 

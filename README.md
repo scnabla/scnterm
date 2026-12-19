@@ -25,9 +25,9 @@ Lua 配置可通过 `wezterm.app_name` 读取当前应用显示名称，用于�
 
 功能开发从 `personal` 创建 `feature/<功能名>`，上游更新验证使用 `update/<日期>`，验证通过后合入 `personal`。
 
-向 `personal` 推送提交后，自动编译并测试 Windows、Ubuntu 22.04、Ubuntu 24.04、Ubuntu 26.04 和 macOS。全部通过后，Windows、Ubuntu 26.04 与 macOS 安装包更新到同一个 [Release](https://github.com/scnabla/scnterm/releases/tag/latest)。
+向 `personal` 推送后，Windows 和 Ubuntu 26.04 各自在编译、测试和打包成功后发布。Ubuntu 22.04、24.04 执行编译和测试。每次构建按北京时间创建独立发布页，同一构建的不同平台共用该页。只有仓库所有者在手动发布时明确指定版本号，页面才使用该版本号。
 
-`latest` 标签用于 scnterm 的持续发布；其他上游历史标签保留用于定位原始版本。
+[最新下载](https://github.com/scnabla/scnterm/releases/latest) · [发布历史](https://github.com/scnabla/scnterm/releases)
 
 ## Linux 构建
 
